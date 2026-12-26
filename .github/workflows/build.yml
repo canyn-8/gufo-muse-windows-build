@@ -86,10 +86,14 @@ jobs:
           $search += @(Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory | Where-Object Name -like 'Microsoft.VC*.CRT' | ForEach-Object FullName)
           python tools/windows/stage_bundle.py --output $dist --source . --gufo "$build\gufo.exe" --root "$dist\gufo.exe" @($search | ForEach-Object { '--search'; $_ })
           if ($LASTEXITCODE -ne 0) { throw 'stage' }
+          Get-ChildItem $dist | ForEach-Object { "{0,12} {1}" -f $_.Length, $_.Name }
+          # muse_glimmer opens no library of its own, so this list is empty, which the checker rejects.
+          $list = "$dist\runtime-libraries.txt"
+          if ((Test-Path $list) -and -not "$(Get-Content $list -Raw)".Trim()) { Write-Host 'dropping empty runtime-libraries.txt'; Remove-Item $list }
           python tools/windows/check_bundle.py $dist; if ($LASTEXITCODE -ne 0) { throw 'bundle misses DLLs' }
           & "$dist\gufo.exe" --version; if ($LASTEXITCODE -ne 0) { throw 'gufo does not start' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: gufo-muse-windows, path: "${{ runner.temp }}/gufo-muse", if-no-files-found: error, retention-days: 7 }
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: logs, path: "build/windows-release/CMakeFiles/CMakeConfigureLog.yaml", retention-days: 3 }
+        with: { name: unchecked-bundle, path: "${{ runner.temp }}/gufo-muse", retention-days: 3 }
