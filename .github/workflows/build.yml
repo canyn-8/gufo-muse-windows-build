@@ -1,0 +1,95 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    defaults: { run: { shell: pwsh } }
+    env:
+      SDK_URL: https://stable.repo.amd.com/rocm/core/tarball/therock-dist-windows-gfx1151-10.1.0.tar.gz
+      SDK_SHA256: 42698635d66eee273fd0ef580b68494aa2363a4fa6cf733db7806438863a8136
+      SDK_ROOT: C:/TheRock/build
+      XRT_URL: https://github.com/Xilinx/XRT/releases/download/2.21.75/xrt_windows_sdk.zip
+      XRT_SHA256: ccc244c2c423588972ade76142cdc01049477aaa39a35be97e782b97eb7c5295
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: gufo-org/gufo, ref: 3b440f2445c2901626220821dc0f0ebb7b6a52c1, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: franzmoca/muse-glimmer-gufo-extension, ref: d13081140a96c32a291b989871da3e7aee9a6361, path: external-extension, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: llvm/llvm-project
+          ref: 3b5b5c1ec4a3095ab096dd780e84d7ab81f3d7ff # llvmorg-18.1.8
+          path: build/llvm-project
+          persist-credentials: false
+          sparse-checkout: |
+            cmake
+            llvm/cmake
+            openmp
+      - name: SDKs
+        run: |
+          function Get-Checked($url, $sha, $out) {
+            curl.exe --fail --location --retry 5 --retry-all-errors --no-progress-meter --output $out $url
+            if ($LASTEXITCODE -ne 0) { throw "cannot download $url" }
+            if ((Get-FileHash $out).Hash.ToLowerInvariant() -ne $sha) { throw "bad sha256: $url" }
+          }
+          New-Item -ItemType Directory -Force $env:SDK_ROOT, C:/xrt | Out-Null
+          Get-Checked $env:SDK_URL $env:SDK_SHA256 "$env:RUNNER_TEMP/sdk.tgz"
+          tar -xzf "$env:RUNNER_TEMP/sdk.tgz" -C $env:SDK_ROOT; if ($LASTEXITCODE -ne 0) { throw 'unpack sdk' }
+          Remove-Item "$env:RUNNER_TEMP/sdk.tgz"
+          Get-Checked $env:XRT_URL $env:XRT_SHA256 "$env:RUNNER_TEMP/xrt.zip"
+          tar -xf "$env:RUNNER_TEMP/xrt.zip" -C C:/xrt; if ($LASTEXITCODE -ne 0) { throw 'unpack xrt' }
+          "HIP_PATH=$env:SDK_ROOT" >> $env:GITHUB_ENV
+          'C:\TheRock\build\bin' >> $env:GITHUB_PATH
+          python tools/windows/patch_sdk_math.py $env:SDK_ROOT; if ($LASTEXITCODE -ne 0) { throw 'patch sdk' }
+      - name: MSVC environment, Ninja, vcpkg
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $before = @{}; foreach ($l in (cmd /s /c 'set')) { if ($l -match '^([^=]+)=(.*)$') { $before[$Matches[1]] = $Matches[2] } }
+          foreach ($l in (cmd /s /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >NUL 2>&1 && set")) {
+            if ($l -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) { "$($Matches[1])=$($Matches[2])" >> $env:GITHUB_ENV } }
+          choco install ninja -y --no-progress; if ($LASTEXITCODE -ne 0) { throw 'ninja' }
+          git clone --quiet https://github.com/microsoft/vcpkg.git C:\vcpkg-gufo; if ($LASTEXITCODE -ne 0) { throw 'vcpkg' }
+          C:\vcpkg-gufo\bootstrap-vcpkg.bat -disableMetrics; if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap' }
+          "VCPKG_ROOT=C:\vcpkg-gufo" >> $env:GITHUB_ENV
+      - name: LLVM OpenMP
+        run: |
+          $clang = (Get-ChildItem "$env:SDK_ROOT/lib/llvm/bin" -Filter '*clang-cl.exe' | Select-Object -First 1).FullName
+          cmake -S build/llvm-project/openmp -B build/openmp -G Ninja "-DCMAKE_C_COMPILER=$clang" "-DCMAKE_CXX_COMPILER=$clang" -DCMAKE_BUILD_TYPE=Release -DOPENMP_MSVC_NAME_SCHEME=ON -DOPENMP_ENABLE_LIBOMPTARGET=OFF -DLIBOMP_OMPT_SUPPORT=OFF
+          if ($LASTEXITCODE -ne 0) { throw 'openmp configure' }
+          cmake --build build/openmp --target omp ompimp; if ($LASTEXITCODE -ne 0) { throw 'openmp build' }
+          New-Item -ItemType Directory -Force build/windows-release | Out-Null
+          Copy-Item build/openmp/runtime/src/libomp140.x86_64.dll build/windows-release
+      - name: Configure
+        run: |
+          cmake --preset windows-release -DBUILD_TESTING=OFF "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$env:SDK_ROOT" `
+            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            -DOpenMP_CXX_LIB_NAMES=libomp "-DOpenMP_libomp_LIBRARY=$PWD/build/openmp/runtime/src/libomp.lib" `
+            "-DOpenMP_CXX_INCLUDE_DIR=$PWD/build/openmp/runtime/src" -DXRT_DIR=C:/xrt/xrt_sdk/xrt/share/cmake/XRT `
+            "-DGUFO_EXTENSION_DIRS=$PWD/external-extension" -DGUFO_EXTENSIONS=muse_glimmer
+          if ($LASTEXITCODE -ne 0) { throw 'configure' }
+      - name: Build
+        run: |
+          cmake --build --preset windows-release --parallel $env:NUMBER_OF_PROCESSORS --target gufo
+          if ($LASTEXITCODE -ne 0) { throw 'build' }
+      - name: Bundle
+        run: |
+          $build = "$PWD\build\windows-release"; $dist = "$env:RUNNER_TEMP\gufo-muse"
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          Copy-Item "$build\gufo.exe", LICENSE, NOTICE, THIRD_PARTY_NOTICES.md $dist
+          $env:PATH = "$build;$build\vcpkg_installed\x64-windows-release\bin;$env:PATH"
+          $search = @($dist, "$env:SDK_ROOT\bin", "$build\vcpkg_installed\x64-windows-release\bin", $build)
+          $search += @(Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory | Where-Object Name -like 'Microsoft.VC*.CRT' | ForEach-Object FullName)
+          python tools/windows/stage_bundle.py --output $dist --source . --gufo "$build\gufo.exe" --root "$dist\gufo.exe" @($search | ForEach-Object { '--search'; $_ })
+          if ($LASTEXITCODE -ne 0) { throw 'stage' }
+          python tools/windows/check_bundle.py $dist; if ($LASTEXITCODE -ne 0) { throw 'bundle misses DLLs' }
+          & "$dist\gufo.exe" --version; if ($LASTEXITCODE -ne 0) { throw 'gufo does not start' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: gufo-muse-windows, path: "${{ runner.temp }}/gufo-muse", if-no-files-found: error, retention-days: 7 }
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: logs, path: "build/windows-release/CMakeFiles/CMakeConfigureLog.yaml", retention-days: 3 }
