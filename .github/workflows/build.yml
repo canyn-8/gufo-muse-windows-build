@@ -16,10 +16,22 @@ jobs:
       XRT_URL: https://github.com/Xilinx/XRT/releases/download/2.21.75/xrt_windows_sdk.zip
       XRT_SHA256: ccc244c2c423588972ade76142cdc01049477aaa39a35be97e782b97eb7c5295
     steps:
+      - name: Disable Git autocrlf for clean patch apply
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: gufo-org/gufo, ref: 3b440f2445c2901626220821dc0f0ebb7b6a52c1, persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: franzmoca/muse-glimmer-gufo-extension, ref: d13081140a96c32a291b989871da3e7aee9a6361, path: external-extension, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: nabe2030/muse-glimmer-1.5-ryzen-ai-max-395, ref: 4c3c96caa2e81763d0d65cafcebba2768a558df2, path: build/nabe-patches, persist-credentials: false }
+      - name: Apply nabe2030 v0.6.1 patches (Tree Speculative Decoding + gfx1151 prefill + date cache)
+        run: |
+          $patches = Get-ChildItem "$PWD/build/nabe-patches/patches/v0.6.1/*.patch" | Sort-Object Name
+          foreach ($p in $patches) {
+            Write-Host "Applying $($p.Name)..."
+            git -C external-extension apply --ignore-whitespace --index $p.FullName
+            if ($LASTEXITCODE -ne 0) { throw "patch failed: $($p.Name)" }
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: llvm/llvm-project
@@ -93,7 +105,7 @@ jobs:
           python tools/windows/check_bundle.py $dist; if ($LASTEXITCODE -ne 0) { throw 'bundle misses DLLs' }
           & "$dist\gufo.exe" --version; if ($LASTEXITCODE -ne 0) { throw 'gufo does not start' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: gufo-muse-windows, path: "${{ runner.temp }}/gufo-muse", if-no-files-found: error, retention-days: 7 }
+        with: { name: gufo-muse-tree-windows, path: "${{ runner.temp }}/gufo-muse", if-no-files-found: error, retention-days: 7 }
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: unchecked-bundle, path: "${{ runner.temp }}/gufo-muse", retention-days: 3 }
