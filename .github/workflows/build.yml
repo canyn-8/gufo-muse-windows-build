@@ -32,6 +32,8 @@ jobs:
             git -C external-extension apply --ignore-whitespace --index $p.FullName
             if ($LASTEXITCODE -ne 0) { throw "patch failed: $($p.Name)" }
           }
+          # Fix C++11 brace-narrowing error on Windows clang-cl (uint32_t -> double in draft_policy.cpp)
+          (Get-Content external-extension/draft_policy.cpp -Raw).Replace('double{sources[i].position}', 'static_cast<double>(sources[i].position)') | Set-Content external-extension/draft_policy.cpp -NoNewline
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: llvm/llvm-project
